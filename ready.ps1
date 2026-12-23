@@ -46,6 +46,10 @@ function Start-ReadyCheck {
     $mode = "" + $ExecutionContext.SessionState.LanguageMode
     Row "PowerShell" ("" + $PSVersionTable.PSVersion + ", language mode " + $mode)
     Row "Script policy" (((Get-ExecutionPolicy -List | ForEach-Object { "" + $_.Scope + "=" + $_.ExecutionPolicy }) -join ", "))
+    foreach ($s in @(Get-ExecutionPolicy -List)) {
+        if (("" + $s.Scope) -in "MachinePolicy", "UserPolicy", "LocalMachine" -and ("" + $s.ExecutionPolicy) -in "AllSigned", "Restricted") { Problem ("The script policy (" + $s.Scope + ") is " + $s.ExecutionPolicy + ". The installer needs IT to set it to RemoteSigned on this PC.") }
+    }
+    if (("" + $env:PROCESSOR_ARCHITECTURE + $env:PROCESSOR_ARCHITEW6432) -notmatch "AMD64" -or $env:PROCESSOR_ARCHITEW6432 -eq "ARM64") { Problem "The processor is not a 64-bit Intel or AMD one." }
     if ($mode -ne "FullLanguage") { Problem "PowerShell is in a restricted language mode. The installer needs IT to allow it on this PC." }
     $admin = $false
     try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch {}
@@ -69,7 +73,7 @@ function Start-ReadyCheck {
     $app = $null
     try { $app = Get-AppxPackage -Name "Claude" | Where-Object { $_.Publisher -match "Anthropic" } | Select-Object -First 1 } catch {}
     Row "Claude desktop app" $(if ($app) { "installed, version " + $app.Version } else { "not installed (the installer adds it)" })
-    if (-not $winget) { Problem "winget is missing. Python, Git and the Claude app are then installed by hand." }
+    if (-not $winget) { Row "" "(the installer adds winget, or uses the makers' own downloads)" }
 
     # ------------------------------------------------------------ what this PC can reach
     $proxy = ""
@@ -79,9 +83,11 @@ function Start-ReadyCheck {
         @("github.com", "the install is downloaded from here"),
         @("api.github.com", "the sign-in for the download"),
         @("raw.githubusercontent.com", "the starter"),
+        @("codeload.github.com", "the install is downloaded from here"),
         @("pypi.org", "program libraries"),
         @("files.pythonhosted.org", "program libraries"),
         @("claude.ai", "Claude"),
+        @("downloads.claude.ai", "Claude's program files"),
         @("api.anthropic.com", "Claude"),
         @("api.hcssapps.com", "HCSS: the Vault reads HeavyJob from here")
     )

@@ -20,7 +20,11 @@ irm https://raw.githubusercontent.com/rha-vault/vault-start/main/start.ps1 | iex
 
 A window shows a short code and a QR code. The person setting up the Vault approves the code on their own phone, signing in with their own two-factor code. The PC then downloads its own Vault kit to `%USERPROFILE%\VaultDash-Kit` and starts its installer.
 
+The starter first checks that the PC can take the install. If something is blocked, it stops, says what, and saves a note for the company's IT on the Desktop. It does not work around a block.
+
 Every PC gets its own install. A kit is set up for one computer, by name, from that computer's readiness report. The starter downloads only the kit that names the PC it is running on. A PC with no install on file gets nothing.
+
+When a PC's name cannot be known beforehand, its record can be left open for one claim: until a date, on one PC model, with one named person's approval. The starter offers it only to a PC that no record names, and only after the person at the PC types the name it asks for. The record is closed for good when the computer's name is written into it.
 
 ## What is and is not in here
 
@@ -38,6 +42,7 @@ Without the approval, the script does nothing but show a sign-in code.
 
 | It says | Do |
 |---|---|
+| Your IT has to change something first | Send them `Vault-For-IT.txt` from the Desktop, then run the line again. |
 | The code ran out | Run the line again for a new code. Codes last 15 minutes. |
 | No custom install is on file for this PC | Run the readiness check on the PC and send the report in. The line works once that PC's install has been set up. |
 | It cannot see a Vault kit | The sign-in app must be installed on the kit's repository, and the person who approved needs access to that repository. |

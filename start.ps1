@@ -5,8 +5,17 @@
 #
 # It shows a short code and a QR code. The person setting up the Vault approves the code on their own
 # phone, signing in to GitHub with their own two-factor code. That approval lets this PC download its own
-# Vault kit, once: the one set up for this exact computer from its readiness report. A PC with no install
-# on file gets nothing. The kit's own installer then starts.
+# Vault kit, once: the one set up for this exact computer. A PC with no install on file gets nothing. The
+# kit's own installer then starts.
+#
+# It looks at the PC first (processor, disk space, script policy, which addresses it can reach) and stops with
+# a note for the company's IT when something is blocked. It never works around a block.
+#
+# An install is tied to a PC in one of two ways, both recorded in the private kit:
+#   named   the record names the computer, from its readiness report. Only that computer gets it.
+#   claim   for a PC whose name nobody could know beforehand. The record is open for one PC, until a date, on one
+#           model, for one approver. It is used only when no record names this PC, only when the person who
+#           approved is that approver, and only after the person at this PC types the name asked for.
 #
 # This file holds no keys and no passwords. The sign-in can read only the Vault kit, it is never written
 # to disk, and it stops working by itself after 8 hours.
@@ -22,6 +31,16 @@ function Start-VaultInstall {
     $KitDir   = Join-Path $env:USERPROFILE "VaultDash-Kit"
     $Entry    = "Install-Vault.cmd"           # what to start, at the top of the kit
     $Agent    = "vault-start"
+    $Sites    = @(                            # what the install cannot do without, and why
+        @("github.com", "the sign-in and the download"),
+        @("api.github.com", "the sign-in and the download"),
+        @("codeload.github.com", "the download"),
+        @("pypi.org", "the Vault's program libraries"),
+        @("files.pythonhosted.org", "the Vault's program libraries"),
+        @("claude.ai", "Claude, its sign-in and its installer"),
+        @("downloads.claude.ai", "Claude's program files"),
+        @("api.anthropic.com", "Claude")
+    )
 
     # The QR code for https://github.com/login/device (version 3, error level M). It never changes.
     $Qr = @(
@@ -68,11 +87,63 @@ function Start-VaultInstall {
         return Invoke-RestMethod -Method Get -Uri ($Api + $path) -Headers $h -UserAgent $Agent -TimeoutSec 30
     }
 
+    function Test-Site($name) {
+        # "" when the address answers over https (any answer counts), else what went wrong
+        $why = ""
+        for ($i = 0; $i -lt 2; $i++) {
+            try { [void](Invoke-WebRequest -UseBasicParsing -Method Head -Uri ("https://" + $name + "/") -TimeoutSec 10 -UserAgent $Agent); return "" }
+            catch {
+                if ($_.Exception.Response) { return "" }
+                $why = "" + $_.Exception.Message
+                if ($why -match "trust|SSL|TLS|certificate") { $why = "a security device is replacing its certificate" } else { $why = "no answer" }
+            }
+        }
+        return $why
+    }
+    function Test-ThisPc {
+        # what would stop the install, as sentences the company's IT can act on
+        $stop = New-Object System.Collections.ArrayList
+        $mode = "" + $ExecutionContext.SessionState.LanguageMode
+        if ($mode -ne "FullLanguage") { [void]$stop.Add("PowerShell runs in $mode mode on this PC. Please allow full PowerShell for this user (AppLocker / App Control policy).") }
+        $arch = "" + $env:PROCESSOR_ARCHITEW6432; if (-not $arch) { $arch = "" + $env:PROCESSOR_ARCHITECTURE }
+        if ($arch -ne "AMD64") { [void]$stop.Add("The processor type is $arch. The Vault needs a 64-bit Intel or AMD PC.") }
+        foreach ($s in @(Get-ExecutionPolicy -List)) {
+            # set on purpose by an administrator, and too strict for the installer. It is not overridden here.
+            if (("" + $s.Scope) -in "MachinePolicy", "UserPolicy", "LocalMachine" -and ("" + $s.ExecutionPolicy) -in "AllSigned", "Restricted") {
+                [void]$stop.Add("The PowerShell script policy ($($s.Scope)) is $($s.ExecutionPolicy). Please set it to RemoteSigned for this PC.")
+            }
+        }
+        try {
+            $free = [math]::Round((New-Object IO.DriveInfo($env:SystemDrive)).AvailableFreeSpace / 1GB)
+            if ($free -lt 5) { [void]$stop.Add("Only $free GB is free on $env:SystemDrive. The install needs 5 GB.") }
+        } catch {}
+        foreach ($s in $Sites) {
+            $why = Test-Site $s[0]
+            if ($why) { [void]$stop.Add("This PC cannot use https://$($s[0]) ($why). Please allow it: $($s[1]).") }
+        }
+        return ,@($stop)
+    }
+
     Write-Host ""
     Write-Host "  VAULTDASH - starter" -ForegroundColor White
     if ($ClientId -notmatch "^[A-Za-z0-9._-]{12,}$" -or $ClientId -like "PUT-*") {
         Stop-WithMessage "this starter is not finished yet: the GitHub app's Client ID has not been filled in."
     }
+
+    # ------------------------------------------------------------ 0. can this PC take the install?
+    Say "Checking this PC (about 10 seconds)..."
+    $stop = Test-ThisPc
+    if ($stop.Count -gt 0) {
+        $note = @("Please help with the VaultDash install on this PC: " + $env:COMPUTERNAME, "") + @($stop | ForEach-Object { "- " + $_ }) +
+                @("", "Checked " + (Get-Date -Format "yyyy-MM-dd HH:mm") + ". Nothing was installed or changed.")
+        Write-Host ""
+        foreach ($l in $stop) { Write-Host ("   - " + $l) -ForegroundColor Yellow }
+        $desk = [Environment]::GetFolderPath("Desktop"); if (-not $desk) { $desk = $env:USERPROFILE }
+        $file = Join-Path $desk "Vault-For-IT.txt"
+        try { [IO.File]::WriteAllLines($file, [string[]]$note); $where = "The list is saved on the Desktop as Vault-For-IT.txt." } catch { $where = "Copy the lines above." }
+        Stop-WithMessage ("your IT has to change something first. " + $where + " Send it to them, and run the same line again when it is done.")
+    }
+    Say "This PC can take the install."
 
     # ------------------------------------------------------------ 1. ask GitHub for a sign-in code
     try {
@@ -182,10 +253,10 @@ function Start-VaultInstall {
     Say "Approved."
 
     # ------------------------------------------------------------ 4. the custom install on file for THIS PC
-    # Every PC gets its own install, set from its readiness report. A kit records the PC it was set for in
-    # install\<name>\vault.json ("pc": { "computer": ... }). Only the kit that names this PC is downloaded.
+    # A kit records the PC it was set for in install\<name>\vault.json ("pc": { "computer": ... }). Only the kit
+    # that names this PC is downloaded, or, when none does, the one that is open for a first claim.
     $pcName = ("" + $env:COMPUTERNAME).Trim()
-    $repo = $null; $vault = $null; $seen = 0
+    $repo = $null; $vault = $null; $record = ""; $seen = 0; $claims = @()
     try {
         foreach ($inst in @((Get-Api "/user/installations?per_page=100" $token).installations)) {
             foreach ($r in @((Get-Api ("/user/installations/" + $inst.id + "/repositories?per_page=100") $token).repositories)) {
@@ -204,7 +275,11 @@ function Start-VaultInstall {
                         $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((("" + $file.content) -replace "\s", "")))
                         $d = $json.TrimStart([char]0xFEFF) | ConvertFrom-Json
                     } catch { }
-                    if ($d -and $d.pc -and $pcName -and (("" + $d.pc.computer).Trim() -ieq $pcName)) { $repo = $r; $vault = $d; break }
+                    if ($d -and $d.pc -and $pcName -and (("" + $d.pc.computer).Trim() -ieq $pcName)) { $repo = $r; $vault = $d; $record = "" + $f.name; break }
+                    # open for a claim: only while the record names no PC at all
+                    if ($d -and $d.pc -and -not ("" + $d.pc.computer).Trim() -and $d.pc.claim -and $d.pc.claim.open -eq $true) {
+                        $claims += [pscustomobject]@{ Repo = $r; Vault = $d; Record = "" + $f.name }
+                    }
                 }
                 if ($repo) { break }
             }
@@ -215,13 +290,37 @@ function Start-VaultInstall {
         $token = $null
         Stop-WithMessage "the sign-in worked, but it cannot see a Vault kit. The sign-in app has to be installed on the kit's repository, and the person who approved needs access to it."
     }
+    $claimed = $false
+    if (-not $repo -and $pcName) {
+        # every condition has to hold. Anything missing or unreadable in the record counts as "no".
+        $login = ""; $model = ""
+        if ($claims.Count -gt 0) {
+            try { $login = "" + (Get-Api "/user" $token).login } catch {}
+            try { $model = ("" + (Get-CimInstance Win32_ComputerSystem).Model).Trim() } catch {}
+        }
+        $today = Get-Date -Format "yyyy-MM-dd"
+        $fits = @($claims | Where-Object {
+            $c = $_.Vault.pc.claim
+            ("" + $c.until) -match "^\d{4}-\d\d-\d\d$" -and [string]::CompareOrdinal($today, "" + $c.until) -le 0 -and
+            $login -and $login -ieq ("" + $c.approver) -and
+            ("" + $c.model).Trim().Length -ge 4 -and $model.IndexOf(("" + $c.model).Trim(), [StringComparison]::OrdinalIgnoreCase) -ge 0
+        })
+        if ($fits.Count -eq 1) {
+            $first = (("" + $fits[0].Vault.person).Trim() -split "\s+")[0].ToUpper()
+            Write-Host ""
+            Say ("One install is waiting for its first PC: " + $fits[0].Vault.person + ", " + $fits[0].Vault.client + ".")
+            Say ("This PC is " + $pcName + " (" + $model + "), signed in as " + $env:USERNAME + ".")
+            $said = ("" + (Read-Host ("  If this is " + $fits[0].Vault.person + "'s own " + $fits[0].Vault.client + " PC, type  " + $first + "  and press Enter. Anything else stops"))).Trim()
+            if ($first -and $said -ieq $first) { $repo = $fits[0].Repo; $vault = $fits[0].Vault; $record = $fits[0].Record; $claimed = $true }
+        }
+    }
     if (-not $repo) {
         $token = $null
         Stop-WithMessage ("no custom install is on file for this PC (" + $pcName + "). Each PC gets its own: run the readiness check on this PC, send its report in, and run the starter again once its install is set up.")
     }
     $branch = "" + $repo.default_branch; if (-not $branch) { $branch = "main" }
     Say ("This PC: " + $pcName)
-    Say ("Install on file: " + ("" + $vault.person) + ", " + ("" + $vault.client) + ". Readiness check of " + ("" + $vault.pc.checked) + ".")
+    Say ("Install on file: " + ("" + $vault.person) + ", " + ("" + $vault.client) + ". " + $(if ($claimed) { "Claimed by this PC now." } else { "Readiness check of " + ("" + $vault.pc.checked) + "." }))
 
     # ------------------------------------------------------------ 5. download and unpack
     $id = [guid]::NewGuid().ToString("N").Substring(0, 8)
@@ -251,14 +350,28 @@ function Start-VaultInstall {
         Move-Item -LiteralPath $KitDir -Destination $aside
         Say ("An earlier kit was there. It is now at " + $aside)
     }
+    $commit = ""; if ($top[0].Name -match "-([0-9a-f]{7,40})$") { $commit = $Matches[1] }      # GitHub names the folder after the version
     Move-Item -LiteralPath $top[0].FullName -Destination $KitDir
     Clear-Download
+    $utf = New-Object System.Text.UTF8Encoding($false)
+    try { [IO.File]::WriteAllText((Join-Path $KitDir "kit\source.json"), (@{ commit = $commit; downloaded = (Get-Date -Format "yyyy-MM-dd HH:mm") } | ConvertTo-Json), $utf) } catch {}
+    if ($claimed) {
+        # from here on this copy of the kit names this PC, like any other install
+        $vf = Join-Path $KitDir ("install\" + $record + "\vault.json")
+        $d = [IO.File]::ReadAllText($vf) | ConvertFrom-Json
+        $d.pc.computer = $pcName
+        $d.pc.checked = (Get-Date -Format "yyyy-MM-dd")
+        $d.pc.claim.open = $false
+        [IO.File]::WriteAllText($vf, ($d | ConvertTo-Json -Depth 8), $utf)
+        Say ("This install now belongs to " + $pcName + ".")
+    }
     Say ("The Vault kit is at " + $KitDir)
 
     # ------------------------------------------------------------ 6. hand over to the kit's installer
     Say "Starting the installer..."
     Write-Host ""
     & (Join-Path $KitDir $Entry)
+    if ($claimed) { Say ("Last thing: this PC's name is  " + $pcName + "  . Give it to the person who keeps the kit, so the record is closed to every other PC.") }
 }
 
 try { Start-VaultInstall }
